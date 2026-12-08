@@ -22,6 +22,14 @@ document.addEventListener("DOMContentLoaded", () => {
   const valEyeState = document.getElementById("val-eye-state");
   const valEyeDur = document.getElementById("val-eye-dur");
   const valHeadTilt = document.getElementById("val-head-tilt");
+  const valBodyState = document.getElementById("val-body-state");
+  const valBodySub = document.getElementById("val-body-sub");
+  const gestureChips = document.querySelectorAll(".gesture-chip");
+  const valGestureActive = document.getElementById("val-gesture-active");
+
+  // Sensor warning banner ("Can't see / Can't hear")
+  const sensorWarningBanner = document.getElementById("sensor-warning-banner");
+  const sensorWarningText = document.getElementById("sensor-warning-text");
 
   // Voice analyzer readouts & controls
   const btnToggleMic = document.getElementById("btn-toggle-mic");
@@ -41,6 +49,38 @@ document.addEventListener("DOMContentLoaded", () => {
   const valVoiceCadence = document.getElementById("val-voice-cadence");
   const valVoicePatternSub = document.getElementById("val-voice-pattern-sub");
 
+  // Discomfort score & live graph
+  const discomfortPod = document.getElementById("discomfort-pod");
+  const discomfortBaselineTag = document.getElementById("discomfort-baseline-tag");
+  const discomfortScoreBadge = document.getElementById("discomfort-score-badge");
+  const discomfortStateTag = document.getElementById("discomfort-state-tag");
+  const ledBarFace = document.getElementById("led-bar-face");
+  const ledBarSound = document.getElementById("led-bar-sound");
+  const ledBarMovement = document.getElementById("led-bar-movement");
+  const valScoreFace = document.getElementById("val-score-face");
+  const valScoreSound = document.getElementById("val-score-sound");
+  const valScoreMovement = document.getElementById("val-score-movement");
+  const discomfortCanvas = document.getElementById("discomfortCanvas");
+  const discomfortCtx = discomfortCanvas.getContext("2d");
+  const graphThreshTag = document.getElementById("graph-thresh-tag");
+  const discomfortSignalsSummary = document.getElementById("discomfort-signals-summary");
+  const inputAlertThresh = document.getElementById("input-alert-thresh");
+
+  // Emoji status & caregiver alert UI
+  const chipEmojiStatus = document.getElementById("chip-emoji-status");
+  const valStatusEmoji = document.getElementById("val-status-emoji");
+  const valStatusLabel = document.getElementById("val-status-label");
+  const btnToggleChime = document.getElementById("btn-toggle-chime");
+  const caregiverAlertPopup = document.getElementById("caregiver-alert-popup");
+  const alertPopupEmoji = document.getElementById("alert-popup-emoji");
+  const alertPopupBadge = document.getElementById("alert-popup-badge");
+  const alertPopupScore = document.getElementById("alert-popup-score");
+  const alertPopupReason = document.getElementById("alert-popup-reason");
+  const btnAlertAttended = document.getElementById("btn-alert-attended");
+  const btnAlertFalse = document.getElementById("btn-alert-false");
+  const alertHistoryList = document.getElementById("alert-history-list");
+  const alertHistoryCount = document.getElementById("alert-history-count");
+
   // Dataset recorder
   const btnToggleRec = document.getElementById("btn-toggle-rec");
   const recSampleTag = document.getElementById("rec-sample-tag");
@@ -57,10 +97,75 @@ document.addEventListener("DOMContentLoaded", () => {
   let selectedLabel = "calm";
   let isRecording = false;
   let audioWaveform = new Array(64).fill(0);
+  let discomfortHistory = new Array(90).fill(0);
+  let alertThreshold = 60;
   let audioActiveOnServer = false;
   let audioSource = "STANDBY";
   let localAudioNotice = "";
   let localAudioNoticeUntil = 0;
+
+  let chimeEnabled = true;
+  let alertAudioCtx = null;
+  let lastChimeTime = 0;
+  let lastAlertHistorySig = "";
+  let activeAlertId = null;
+
+  function playAlertChime() {
+    if (!chimeEnabled) return;
+    const nowMs = Date.now();
+    if (nowMs - lastChimeTime < 7500) return;
+    lastChimeTime = nowMs;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!alertAudioCtx) alertAudioCtx = new Ctx();
+      if (alertAudioCtx.state === "suspended") {
+        alertAudioCtx.resume().catch(() => {});
+      }
+      const t0 = alertAudioCtx.currentTime;
+      [660, 880].forEach((freq, idx) => {
+        const osc = alertAudioCtx.createOscillator();
+        const gain = alertAudioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, t0 + idx * 0.16);
+        gain.gain.setValueAtTime(0.001, t0 + idx * 0.16);
+        gain.gain.exponentialRampToValueAtTime(0.14, t0 + idx * 0.16 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, t0 + idx * 0.16 + 0.24);
+        osc.connect(gain);
+        gain.connect(alertAudioCtx.destination);
+        osc.start(t0 + idx * 0.16);
+        osc.stop(t0 + idx * 0.16 + 0.25);
+      });
+    } catch (e) {}
+  }
+
+  const LED_SEG_COUNT = 24;
+  function initLedBar(container) {
+    container.innerHTML = "";
+    const segs = [];
+    for (let i = 0; i < LED_SEG_COUNT; i++) {
+      const seg = document.createElement("span");
+      seg.className = "led-seg";
+      container.appendChild(seg);
+      segs.push(seg);
+    }
+    return segs;
+  }
+  const faceSegs = initLedBar(ledBarFace);
+  const soundSegs = initLedBar(ledBarSound);
+  const moveSegs = initLedBar(ledBarMovement);
+
+  function updateLedBar(segs, score) {
+    const activeCount = Math.round((Math.max(0, Math.min(100, score)) / 100) * segs.length);
+    for (let i = 0; i < segs.length; i++) {
+      if (i < activeCount) {
+        const cls = i >= 15 ? "on-high" : (i >= 9 ? "on-mid" : "on-low");
+        segs[i].className = `led-seg ${cls}`;
+      } else {
+        segs[i].className = "led-seg";
+      }
+    }
+  }
 
   function setLocalNotice(msg, ms = 4500) {
     localAudioNotice = msg;
@@ -114,6 +219,88 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   requestAnimationFrame(renderVoiceMeter);
 
+  function renderDiscomfortGraph() {
+    const w = discomfortCanvas.width;
+    const h = discomfortCanvas.height;
+    const padTop = 14;
+    const padBot = 12;
+    const plotH = h - padTop - padBot;
+
+    discomfortCtx.fillStyle = "#0e0e0e";
+    discomfortCtx.fillRect(0, 0, w, h);
+
+    // Subtle grid lines at 25, 50, 75
+    discomfortCtx.strokeStyle = "rgba(68, 71, 72, 0.22)";
+    discomfortCtx.lineWidth = 1;
+    for (const pct of [25, 50, 75]) {
+      const gy = padTop + (1 - pct / 100) * plotH;
+      discomfortCtx.beginPath();
+      discomfortCtx.moveTo(0, gy);
+      discomfortCtx.lineTo(w, gy);
+      discomfortCtx.stroke();
+    }
+
+    // Dashed alert threshold line
+    const threshY = padTop + (1 - Math.max(0, Math.min(100, alertThreshold)) / 100) * plotH;
+    discomfortCtx.save();
+    discomfortCtx.setLineDash([6, 5]);
+    discomfortCtx.strokeStyle = "rgba(249, 115, 22, 0.78)";
+    discomfortCtx.lineWidth = 1.5;
+    discomfortCtx.beginPath();
+    discomfortCtx.moveTo(0, threshY);
+    discomfortCtx.lineTo(w, threshY);
+    discomfortCtx.stroke();
+    discomfortCtx.restore();
+
+    const pts = discomfortHistory;
+    const n = pts.length;
+    if (n > 1) {
+      const stepX = w / (n - 1);
+      // Area fill under line
+      discomfortCtx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const x = i * stepX;
+        const val = Math.max(0, Math.min(100, Number(pts[i] || 0)));
+        const y = padTop + (1 - val / 100) * plotH;
+        if (i === 0) discomfortCtx.moveTo(x, y);
+        else discomfortCtx.lineTo(x, y);
+      }
+      discomfortCtx.lineTo(w, h - padBot);
+      discomfortCtx.lineTo(0, h - padBot);
+      discomfortCtx.closePath();
+      const grad = discomfortCtx.createLinearGradient(0, padTop, 0, h);
+      grad.addColorStop(0, "rgba(249, 115, 22, 0.28)");
+      grad.addColorStop(1, "rgba(249, 115, 22, 0.02)");
+      discomfortCtx.fillStyle = grad;
+      discomfortCtx.fill();
+
+      // Main score polyline
+      discomfortCtx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const x = i * stepX;
+        const val = Math.max(0, Math.min(100, Number(pts[i] || 0)));
+        const y = padTop + (1 - val / 100) * plotH;
+        if (i === 0) discomfortCtx.moveTo(x, y);
+        else discomfortCtx.lineTo(x, y);
+      }
+      const latestVal = Number(pts[n - 1] || 0);
+      discomfortCtx.strokeStyle = latestVal >= alertThreshold ? "#fb923c" : "#e5e2e1";
+      discomfortCtx.lineWidth = 2.2;
+      discomfortCtx.stroke();
+
+      // Threshold crossing / live endpoint dot
+      const lastX = (n - 1) * stepX;
+      const lastY = padTop + (1 - Math.max(0, Math.min(100, latestVal)) / 100) * plotH;
+      discomfortCtx.beginPath();
+      discomfortCtx.arc(lastX - 3, lastY, latestVal >= alertThreshold ? 5 : 3.5, 0, Math.PI * 2);
+      discomfortCtx.fillStyle = latestVal >= alertThreshold ? "#f97316" : "#67e8f9";
+      discomfortCtx.fill();
+    }
+
+    requestAnimationFrame(renderDiscomfortGraph);
+  }
+  requestAnimationFrame(renderDiscomfortGraph);
+
   async function pollTelemetry() {
     try {
       const resp = await fetch("/api/telemetry");
@@ -140,9 +327,150 @@ document.addEventListener("DOMContentLoaded", () => {
     valBrowFurrow.textContent = Number(data.brow_furrow || 0).toFixed(2);
     valMouthWidth.textContent = Number(data.mouth_width_ratio || 0).toFixed(2);
     valMouthAsym.textContent = `Asym ${Number(data.mouth_asymmetry || 0).toFixed(2)}`;
-    valEyeState.textContent = data.blink_active ? "CLOSED" : "OPEN";
-    valEyeDur.textContent = `${Number(data.blink_duration || 0).toFixed(2)}s`;
+    valEyeState.textContent = data.eye_state || (data.blink_active ? "CLOSED" : "OPEN");
+    valEyeDur.textContent = `${Number(data.blink_duration || 0).toFixed(2)}s · Sqz ${Math.round(Number(data.eye_squeeze || 0) * 100)}%`;
     valHeadTilt.textContent = `${Number(data.head_tilt_deg || 0).toFixed(1)}°`;
+    valBodyState.textContent = data.body_state || "CALM";
+    valBodySub.textContent = `Restless ${Math.round(Number(data.body_restlessness || 0) * 100)}% · Jerk ${Math.round(Number(data.body_jerk || 0) * 100)}% · Guard ${Math.round(Number(data.body_guarding || 0) * 100)}%`;
+
+    const curGesture = data.hand_gesture || "NONE";
+    gestureChips.forEach(chip => chip.classList.toggle("active", chip.dataset.gesture === curGesture));
+    valGestureActive.textContent = curGesture !== "NONE"
+      ? `${data.hand_gesture_label || curGesture} (${Math.round(Number(data.hand_gesture_confidence || 0) * 100)}%)`
+      : "HOLD HAND BESIDE FACE";
+
+    // Explicit "Can't see / Can't hear" warnings
+    const rawWarnings = Array.isArray(data.sensor_warnings) ? data.sensor_warnings : [];
+    const visibleWarnings = rawWarnings.filter(w => !(browserMicActive && w.toLowerCase().includes("can't hear")));
+    if (visibleWarnings.length > 0) {
+      sensorWarningBanner.hidden = false;
+      sensorWarningText.textContent = `SENSOR WARNING: ${visibleWarnings.join("  •  ")}`;
+    } else {
+      sensorWarningBanner.hidden = true;
+    }
+
+    // Discomfort score & live graph
+    const faceScore = Number(data.face_score || 0);
+    const soundScore = Number(data.sound_score || 0);
+    const moveScore = Number(data.movement_score || 0);
+    const discomfortScore = Number(data.discomfort_score || 0);
+    alertThreshold = Number(data.alert_threshold || 60);
+
+    updateLedBar(faceSegs, faceScore);
+    updateLedBar(soundSegs, soundScore);
+    updateLedBar(moveSegs, moveScore);
+    valScoreFace.textContent = Math.round(faceScore);
+    valScoreSound.textContent = Math.round(soundScore);
+    valScoreMovement.textContent = Math.round(moveScore);
+
+    discomfortScoreBadge.textContent = `${Math.round(discomfortScore)} / 100`;
+    graphThreshTag.textContent = `THRESHOLD: ${Math.round(alertThreshold)}`;
+    if (document.activeElement !== inputAlertThresh) {
+      inputAlertThresh.value = Math.round(alertThreshold);
+    }
+
+    if (Array.isArray(data.discomfort_history) && data.discomfort_history.length > 1) {
+      discomfortHistory = data.discomfort_history;
+    }
+
+    const statusEmoji = data.status_emoji || "🙂";
+    const statusLabel = (data.status_label || "Calm").toUpperCase();
+    const statusCode = data.status_code || "calm";
+
+    valStatusEmoji.textContent = statusEmoji;
+    valStatusLabel.textContent = statusLabel;
+    chipEmojiStatus.className = `pill-chip status-emoji-chip status-${statusCode}`;
+
+    const exceeded = !!data.threshold_exceeded;
+    discomfortPod.classList.toggle("is-alert", exceeded || !!data.alert_active);
+    discomfortStateTag.textContent = `${statusEmoji} ${statusLabel}`;
+    if (statusCode === "pain") {
+      discomfortStateTag.className = "pill-tag font-mono state-distress";
+    } else if (statusCode === "cant_see") {
+      discomfortStateTag.className = "pill-tag font-mono state-cant_see";
+    } else if (statusCode === "uneasy") {
+      discomfortStateTag.className = "pill-tag font-mono state-uneasy";
+    } else {
+      discomfortStateTag.className = "pill-tag font-mono state-calm";
+    }
+
+    discomfortBaselineTag.textContent = data.baseline_ready
+      ? "BED 01 · PERSONAL BASELINE ACTIVE"
+      : "BED 01 · CALIBRATING CALM BASELINE...";
+
+    const activeSignals = [
+      ...(Array.isArray(data.face_signs) ? data.face_signs : []),
+      ...(Array.isArray(data.sound_signs) ? data.sound_signs : []),
+      ...(Array.isArray(data.movement_signs) ? data.movement_signs : []),
+    ];
+    if (activeSignals.length > 0) {
+      discomfortSignalsSummary.textContent = `Signals: ${activeSignals.join(" + ")}`;
+    } else if (data.cant_see_face) {
+      discomfortSignalsSummary.textContent = "Warning: Cannot see patient's face clearly";
+    } else if (data.sound_distress_label && data.sound_distress_label !== "Silent") {
+      discomfortSignalsSummary.textContent = `Audio: ${data.sound_distress_label}`;
+    } else {
+      discomfortSignalsSummary.textContent = "Signals: Calm resting state";
+    }
+
+    // Real-time Caregiver Alert Pop-up & Chime
+    activeAlertId = data.active_alert_id || null;
+    if (data.alert_active) {
+      caregiverAlertPopup.hidden = false;
+      alertPopupEmoji.textContent = statusEmoji;
+      alertPopupBadge.textContent = data.alert_tags || "POSSIBLE PAIN ALERT";
+      alertPopupScore.textContent = `SCORE ${Math.round(discomfortScore)}/100`;
+      alertPopupReason.textContent = data.alert_reason || "Elevated discomfort signals detected. Please check.";
+      playAlertChime();
+    } else {
+      caregiverAlertPopup.hidden = true;
+    }
+
+    // Alert History rendering (only rebuild DOM when changed)
+    const history = Array.isArray(data.alert_history) ? data.alert_history : [];
+    const sig = JSON.stringify(history.map(h => [h.id, h.status, h.duration_sec, h.score, h.care_outcome, h.care_note]));
+    if (sig !== lastAlertHistorySig) {
+      lastAlertHistorySig = sig;
+      alertHistoryCount.textContent = `${history.length} EVENT${history.length === 1 ? "" : "S"}`;
+      alertHistoryList.innerHTML = "";
+      if (history.length === 0) {
+        const emptyEl = document.createElement("div");
+        emptyEl.className = "alert-history-empty";
+        emptyEl.textContent = "No alerts triggered yet.";
+        alertHistoryList.appendChild(emptyEl);
+      } else {
+        history.forEach(item => {
+          const row = document.createElement("div");
+          row.className = "alert-history-item";
+
+          const timeEl = document.createElement("span");
+          timeEl.style.color = "var(--outline)";
+          timeEl.textContent = item.time_str || "";
+
+          const reasonEl = document.createElement("span");
+          reasonEl.className = "alert-history-reason";
+          reasonEl.title = item.reason || "";
+          reasonEl.textContent = item.reason || "";
+
+          row.appendChild(timeEl);
+          row.appendChild(reasonEl);
+
+          if (item.care_outcome) {
+            const careBadge = document.createElement("span");
+            careBadge.className = `care-outcome-pill co-${item.care_outcome}`;
+            careBadge.textContent = item.care_note || item.care_outcome.toUpperCase();
+            row.appendChild(careBadge);
+          }
+
+          const badge = document.createElement("span");
+          const st = item.status || "resolved";
+          badge.className = `alert-status-pill st-${st}`;
+          badge.textContent = st.replace("_", " ").toUpperCase();
+          row.appendChild(badge);
+          alertHistoryList.appendChild(row);
+        });
+      }
+    }
 
     // Voice analyzer telemetry
     audioActiveOnServer = !!data.audio_active;
@@ -424,6 +752,46 @@ document.addEventListener("DOMContentLoaded", () => {
       body: JSON.stringify({ label: selectedLabel }),
     });
   });
+
+  // Alert threshold slider
+  inputAlertThresh.addEventListener("change", () => {
+    const val = Number(inputAlertThresh.value || 60);
+    alertThreshold = val;
+    graphThreshTag.textContent = `THRESHOLD: ${Math.round(val)}`;
+    fetch("/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ alert_threshold: val }),
+    });
+  });
+
+  // Caregiver alert chime & acknowledge buttons
+  btnToggleChime.addEventListener("click", () => {
+    chimeEnabled = !chimeEnabled;
+    btnToggleChime.textContent = chimeEnabled ? "ALERT SOUND: ON" : "ALERT SOUND: MUTED";
+    btnToggleChime.classList.toggle("active-online", chimeEnabled);
+    if (chimeEnabled) {
+      // Unlock AudioContext on user gesture
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx && !alertAudioCtx) alertAudioCtx = new Ctx();
+        if (alertAudioCtx && alertAudioCtx.state === "suspended") alertAudioCtx.resume();
+      } catch (e) {}
+    }
+  });
+
+  async function ackAlert(action) {
+    try {
+      await fetch("/api/alerts/ack", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: activeAlertId, action }),
+      });
+      caregiverAlertPopup.hidden = true;
+    } catch (e) {}
+  }
+  btnAlertAttended.addEventListener("click", () => ackAlert("attended"));
+  btnAlertFalse.addEventListener("click", () => ackAlert("false_alarm"));
 
   // Recalibrate & Theater Mode
   btnResetCal.addEventListener("click", () => fetch("/api/calibration/reset", { method: "POST" }));

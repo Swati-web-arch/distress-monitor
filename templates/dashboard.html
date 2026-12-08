@@ -23,6 +23,10 @@
     </div>
 
     <div class="header-pills">
+      <div class="pill-chip status-emoji-chip" id="chip-emoji-status">
+        <span class="status-emoji-icon" id="val-status-emoji">🙂</span>
+        <span class="pill-val font-mono" id="val-status-label">CALM</span>
+      </div>
       <div class="pill-chip">
         <span class="pill-dot" id="dot-face-status"></span>
         <span class="pill-key">FACE SCAN</span>
@@ -38,9 +42,34 @@
         <span class="pill-key">DATASET</span>
         <span class="pill-val font-mono" id="val-rec-status">IDLE</span>
       </div>
+      <button class="pill-btn font-mono active-online" id="btn-toggle-chime" title="Toggle caregiver alert chime">ALERT SOUND: ON</button>
       <div class="pill-chip clock-pill font-mono" id="hud-clock">00:00:00</div>
     </div>
   </header>
+
+  <!-- Real-Time Caregiver Alert Pop-up -->
+  <div class="caregiver-alert-popup" id="caregiver-alert-popup" role="alert" aria-live="assertive" hidden>
+    <div class="alert-popup-left">
+      <span class="alert-popup-emoji" id="alert-popup-emoji">😣</span>
+      <div class="alert-popup-copy">
+        <div class="alert-popup-kicker font-mono">
+          <span id="alert-popup-badge">CAREGIVER ALERT</span>
+          <span id="alert-popup-score">SCORE 0/100</span>
+        </div>
+        <p class="alert-popup-reason" id="alert-popup-reason">Grimacing and moaning. Please check.</p>
+      </div>
+    </div>
+    <div class="alert-popup-actions">
+      <button class="pill-btn alert-btn-attended font-mono" id="btn-alert-attended">ATTENDED</button>
+      <button class="pill-btn alert-btn-false font-mono" id="btn-alert-false">FALSE ALARM</button>
+    </div>
+  </div>
+
+  <!-- Sensor Warning Banner ("Can't see / Can't hear") -->
+  <div class="sensor-warning-banner font-mono" id="sensor-warning-banner" hidden>
+    <span class="sensor-warning-dot"></span>
+    <span id="sensor-warning-text">Checking camera and microphone...</span>
+  </div>
 
   <!-- Main Bento Grid -->
   <main class="cockpit-grid">
@@ -74,6 +103,18 @@
           </div>
         </div>
 
+        <!-- 4 Patient Hand Gestures Bar -->
+        <div class="gesture-strip font-mono" id="gesture-strip">
+          <span class="gesture-strip-label">HAND GESTURES</span>
+          <div class="gesture-chips">
+            <span class="gesture-chip" data-gesture="OPEN_PALM">✋ Help</span>
+            <span class="gesture-chip" data-gesture="TWO_FINGERS">✌️ Water</span>
+            <span class="gesture-chip" data-gesture="ONE_FINGER">☝️ Check</span>
+            <span class="gesture-chip" data-gesture="CLOSED_FIST">✊ Urgent</span>
+          </div>
+          <span class="gesture-active-tag" id="val-gesture-active">NONE</span>
+        </div>
+
         <!-- Real-Time Extracted Feature Metrics Grid -->
         <div class="feature-metrics-grid">
           <div class="metric-tile">
@@ -101,15 +142,75 @@
             <span class="metric-val font-mono" id="val-head-tilt">0.0°</span>
             <span class="metric-sub font-mono">Pose roll</span>
           </div>
+          <div class="metric-tile">
+            <span class="metric-label font-mono">BODY MOVEMENT</span>
+            <span class="metric-val font-mono" id="val-body-state">CALM</span>
+            <span class="metric-sub font-mono" id="val-body-sub">Restless 0% · Jerk 0%</span>
+          </div>
         </div>
       </div>
 
     </section>
 
-    <!-- RIGHT SECONDARY COLUMN (5 cols): Voice Analyzer + Dataset Recorder -->
+    <!-- RIGHT SECONDARY COLUMN (5 cols): Discomfort Score + Voice Analyzer + Dataset Recorder -->
     <section class="cockpit-secondary">
 
-      <!-- Pod 2: Microphone & Voice Analyzer -->
+      <!-- Pod 2: Combined Discomfort Score & Live Graph -->
+      <div class="bento-pod discomfort-pod" id="discomfort-pod">
+        <div class="pod-header">
+          <div class="pod-title-group">
+            <span class="pod-badge" id="discomfort-baseline-tag">BED 01 &bull; CALIBRATING CALM BASELINE...</span>
+            <h2 class="pod-heading">Live Discomfort Score</h2>
+          </div>
+          <div class="header-action-group">
+            <span class="pill-tag font-mono" id="discomfort-score-badge">0 / 100</span>
+            <span class="pill-tag font-mono" id="discomfort-state-tag">CALM</span>
+          </div>
+        </div>
+
+        <div class="led-meters-stack">
+          <div class="led-meter-row">
+            <span class="led-label font-mono">FACE</span>
+            <div class="led-bar" id="led-bar-face"></div>
+            <span class="led-num font-mono" id="val-score-face">0</span>
+          </div>
+          <div class="led-meter-row">
+            <span class="led-label font-mono">SOUND</span>
+            <div class="led-bar" id="led-bar-sound"></div>
+            <span class="led-num font-mono" id="val-score-sound">0</span>
+          </div>
+          <div class="led-meter-row">
+            <span class="led-label font-mono">MOVEMENT</span>
+            <div class="led-bar" id="led-bar-movement"></div>
+            <span class="led-num font-mono" id="val-score-movement">0</span>
+          </div>
+        </div>
+
+        <div class="discomfort-graph-wrap">
+          <canvas id="discomfortCanvas" width="600" height="136"></canvas>
+          <span class="graph-thresh-tag font-mono" id="graph-thresh-tag">THRESHOLD: 60</span>
+        </div>
+
+        <div class="discomfort-meta-strip font-mono">
+          <span id="discomfort-signals-summary">Signals: Calm resting state</span>
+          <label class="thresh-control" title="Adjust alert threshold">
+            <span>THRESH</span>
+            <input type="range" id="input-alert-thresh" min="30" max="90" step="5" value="60">
+          </label>
+        </div>
+
+        <div class="alert-history-wrap">
+          <div class="alert-history-head font-mono">
+            <span>RECENT ALERTS</span>
+            <span id="alert-history-count">0 EVENTS</span>
+          </div>
+          <div class="alert-history-list font-mono" id="alert-history-list">
+            <div class="alert-history-empty">No alerts triggered yet.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pod 3: Microphone & Voice Analyzer -->
       <div class="bento-pod voice-pod">
         <div class="pod-header">
           <div class="pod-title-group">

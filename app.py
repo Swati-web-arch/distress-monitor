@@ -20,6 +20,7 @@ from flask import Flask, Response, jsonify, render_template, request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from audio_monitor import AudioMonitor
+from distress_scorer import DistressScorer
 from vision_tracker import VisionTracker
 from dataset_logger import DatasetLogger
 
@@ -41,19 +42,34 @@ system_state = {
     "blink_rate_per_min": 0.0,
     "ear": 0.0,
     "eye_contrast": 0.0,
+    "eye_openness": 1.0,
+    "eye_squeeze": 0.0,
+    "eye_state": "OPEN",
     "temple_motion": 0.0,
     "left_temple_motion": 0.0,
     "right_temple_motion": 0.0,
     "brow_furrow": 0.0,
+    "nose_wrinkle": 0.0,
     "mouth_width_ratio": 0.0,
     "mouth_asymmetry": 0.0,
     "mouth_nose_ratio": 0.0,
     "head_tilt_deg": 0.0,
+    "camera_connected": True,
+    "frame_brightness": 120.0,
+    "body_motion": 0.0,
+    "body_restlessness": 0.0,
+    "body_jerk": 0.0,
+    "body_guarding": 0.0,
+    "body_state": "CALM",
+    "hand_gesture": "NONE",
+    "hand_gesture_label": "None",
+    "hand_gesture_confidence": 0.0,
 }
 
 state_lock = threading.RLock()
 vision_tracker = VisionTracker(camera_index=config["camera_index"])
 audio_monitor = AudioMonitor()
+distress_scorer = DistressScorer(alert_threshold=60.0)
 dataset_logger = DatasetLogger()
 
 
@@ -76,20 +92,37 @@ def vision_ai_thread():
             system_state["gaze_ratio"] = telemetry["gaze_ratio"]
             system_state["ear"] = telemetry["ear"]
             system_state["eye_contrast"] = telemetry["eye_contrast"]
+            system_state["eye_openness"] = telemetry.get("eye_openness", 1.0)
+            system_state["eye_squeeze"] = telemetry.get("eye_squeeze", 0.0)
+            system_state["eye_state"] = telemetry.get("eye_state", "OPEN")
             system_state["blink_rate_per_min"] = telemetry["blink_rate_per_min"]
             system_state["temple_motion"] = telemetry["temple_motion"]
             system_state["left_temple_motion"] = telemetry["left_temple_motion"]
             system_state["right_temple_motion"] = telemetry["right_temple_motion"]
             system_state["brow_furrow"] = telemetry["brow_furrow"]
+            system_state["nose_wrinkle"] = telemetry.get("nose_wrinkle", 0.0)
             system_state["mouth_width_ratio"] = telemetry["mouth_width_ratio"]
             system_state["mouth_asymmetry"] = telemetry["mouth_asymmetry"]
             system_state["mouth_nose_ratio"] = telemetry["mouth_nose_ratio"]
             system_state["head_tilt_deg"] = telemetry["head_tilt_deg"]
+            system_state["camera_connected"] = telemetry.get("camera_connected", True)
+            system_state["frame_brightness"] = telemetry.get("frame_brightness", 120.0)
+            system_state["body_motion"] = telemetry.get("body_motion", 0.0)
+            system_state["body_restlessness"] = telemetry.get("body_restlessness", 0.0)
+            system_state["body_jerk"] = telemetry.get("body_jerk", 0.0)
+            system_state["body_guarding"] = telemetry.get("body_guarding", 0.0)
+            system_state["body_state"] = telemetry.get("body_state", "CALM")
+            system_state["hand_gesture"] = telemetry.get("hand_gesture", "NONE")
+            system_state["hand_gesture_label"] = telemetry.get("hand_gesture_label", "None")
+            system_state["hand_gesture_confidence"] = telemetry.get("hand_gesture_confidence", 0.0)
             system_state["blink_active"] = telemetry["blink"]
             system_state["blink_duration"] = telemetry.get("blink_duration", 0.0)
             snapshot = dict(system_state)
 
-        snapshot.update(audio_monitor.get_state())
+        audio_state = audio_monitor.get_state()
+        distress_state = distress_scorer.update(snapshot, audio_state)
+        snapshot.update(audio_state)
+        snapshot.update(distress_state)
         dataset_logger.record_sample(snapshot)
 
         try:
@@ -139,18 +172,33 @@ def get_telemetry():
             "blink_rate_per_min": system_state["blink_rate_per_min"],
             "ear": system_state["ear"],
             "eye_contrast": system_state["eye_contrast"],
+            "eye_openness": system_state["eye_openness"],
+            "eye_squeeze": system_state["eye_squeeze"],
+            "eye_state": system_state["eye_state"],
             "temple_motion": system_state["temple_motion"],
             "left_temple_motion": system_state["left_temple_motion"],
             "right_temple_motion": system_state["right_temple_motion"],
             "brow_furrow": system_state["brow_furrow"],
+            "nose_wrinkle": system_state["nose_wrinkle"],
             "mouth_width_ratio": system_state["mouth_width_ratio"],
             "mouth_asymmetry": system_state["mouth_asymmetry"],
             "mouth_nose_ratio": system_state["mouth_nose_ratio"],
             "head_tilt_deg": system_state["head_tilt_deg"],
+            "camera_connected": system_state["camera_connected"],
+            "frame_brightness": system_state["frame_brightness"],
+            "body_motion": system_state["body_motion"],
+            "body_restlessness": system_state["body_restlessness"],
+            "body_jerk": system_state["body_jerk"],
+            "body_guarding": system_state["body_guarding"],
+            "body_state": system_state["body_state"],
+            "hand_gesture": system_state["hand_gesture"],
+            "hand_gesture_label": system_state["hand_gesture_label"],
+            "hand_gesture_confidence": system_state["hand_gesture_confidence"],
             "recording": dataset_logger.get_status(),
             "config": config,
         }
     payload.update(audio_monitor.get_state())
+    payload.update(distress_scorer.get_state())
     return jsonify(payload)
 
 
@@ -216,6 +264,7 @@ def analyze_uploaded_audio():
 @app.route("/api/calibration/reset", methods=["POST"])
 def reset_calibration():
     vision_tracker.reset_calibration()
+    distress_scorer.reset_baseline()
     return jsonify({"status": "ok"})
 
 
@@ -231,7 +280,21 @@ def update_config():
                 vision_tracker.release()
         except (TypeError, ValueError):
             return jsonify({"status": "error", "message": "Invalid camera_index"}), 400
-    return jsonify({"status": "ok", "config": config})
+    if "alert_threshold" in data:
+        try:
+            distress_scorer.set_threshold(float(data["alert_threshold"]))
+        except (TypeError, ValueError):
+            return jsonify({"status": "error", "message": "Invalid alert_threshold"}), 400
+    return jsonify({"status": "ok", "config": config, "alert_threshold": distress_scorer.alert_threshold})
+
+
+@app.route("/api/alerts/ack", methods=["POST"])
+def acknowledge_alert():
+    data = request.json or {}
+    alert_id = data.get("id")
+    action = data.get("action", "attended")
+    res = distress_scorer.acknowledge_alert(alert_id=alert_id, action=action)
+    return jsonify({"status": "ok", **res})
 
 
 # --- DATASET RECORDING ROUTES ---
